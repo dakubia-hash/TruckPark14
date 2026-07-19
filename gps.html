@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no"/>
+<title>GPS Poids Lourd</title>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="theme-color" content="#1a0800"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;font-family:Arial,sans-serif}
+  html,body{height:100%;overflow:hidden;background:#1a0800;color:#fff8e8}
+  #mapStage{position:absolute;top:0;left:0;right:0;bottom:0;z-index:1;
+    overflow:hidden;perspective:1100px;background:#1a0800}
+  #map{width:260%;height:260%;position:absolute;top:-80%;left:-80%;transition:transform .25s linear;transform-origin:50% 61%}
+  #map.tilt{transform:rotateX(42deg) scale(1.4)}
+
+  .topbar{position:absolute;top:0;left:0;right:0;z-index:500;
+    background:linear-gradient(#1a0800ee,#1a080000);
+    padding:10px 12px 30px;display:flex;align-items:center;gap:10px}
+  .back{background:#2a1000;border:2px solid #EF9B0F;color:#EF9B0F;
+    border-radius:10px;padding:8px 12px;font-weight:700;font-size:15px;text-decoration:none}
+  .info{flex:1;background:#2a1000ee;border:1px solid #7a3d00;border-radius:10px;
+    padding:8px 12px;font-size:13px;display:none}
+  .info b{color:#EF9B0F;font-size:16px}
+  .mute{background:#2a1000;border:2px solid #EF9B0F;color:#EF9B0F;
+    border-radius:10px;padding:8px 10px;font-size:16px}
+
+  .sheet{position:absolute;left:0;right:0;bottom:0;z-index:500;
+    background:#fff9f2;border-radius:18px 18px 0 0;padding:16px;
+    box-shadow:0 -4px 20px #0008}
+  body.night .sheet{background:#2a1000}
+  .sheet .row{display:flex;gap:8px;margin-bottom:10px}
+  .fi{flex:1;background:#fff;border:2px solid #EF9B0F;border-radius:10px;
+    padding:12px;font-size:15px;color:#1a0e00}
+  body.night .fi{background:#1a0800;color:#fff8e8}
+  .go{background:#EF9B0F;color:#fff;border:none;border-radius:10px;
+    padding:12px 20px;font-weight:700;font-size:15px}
+  .go:disabled{opacity:.5}
+  .err{color:#ef4444;font-size:13px;font-weight:600;margin-top:4px;display:none}
+
+  .nav-panel{display:none}
+  .nav-panel.on{display:block}
+  .instr{font-size:19px;font-weight:800;color:#1a0e00;margin-bottom:4px}
+  body.night .instr{color:#fff8e8}
+  .instr-sub{color:#9a7040;font-size:13px;margin-bottom:12px}
+  .nav-btns{display:flex;gap:8px}
+  .sbtn{flex:1;background:transparent;border:2px solid #EF9B0F;color:#EF9B0F;
+    border-radius:10px;padding:10px;font-weight:700;font-size:13px}
+  .stopbtn{border-color:#ef4444;color:#ef4444}
+
+  .truck-icon{width:34px;height:34px;display:flex;align-items:center;justify-content:center}
+  .truck-icon svg{filter:drop-shadow(0 2px 4px #0008)}
+  .depart-toast{position:absolute;top:80px;left:50%;transform:translateX(-50%);z-index:600;
+    background:#16a34aee;color:#fff;font-weight:800;font-size:15px;padding:10px 18px;
+    border-radius:30px;box-shadow:0 3px 12px #0006;opacity:0;transition:opacity .3s;
+    pointer-events:none;white-space:nowrap}
+  .depart-toast.show{opacity:1}
+</style>
+</head>
+<body>
+
+<div id="mapStage"><div id="map"></div></div>
+<div class="depart-toast" id="departToast">🚀 C'est parti !</div>
+
+<div class="topbar">
+  <a class="back" href="index.html">◀</a>
+  <div class="info" id="tripInfo"><b id="tiDist">--</b> km restants · <span id="tiDur">--</span></div>
+  <button class="mute" id="tiltBtn" onclick="toggleTilt()">🧊 3D</button>
+  <button class="mute" id="muteBtn" onclick="toggleMute()">🔊</button>
+</div>
+
+<div class="sheet">
+  <div id="searchPanel">
+    <div class="row">
+      <input class="fi" id="dest" type="text" placeholder="Destination (ville, adresse…)"/>
+      <button class="go" id="goBtn" onclick="startNav()">🧭 GO</button>
+    </div>
+    <div class="err" id="errMsg"></div>
+  </div>
+
+  <div class="nav-panel" id="navPanel">
+    <div class="instr" id="instrTxt">—</div>
+    <div class="instr-sub" id="instrSub">—</div>
+    <div class="nav-btns">
+      <button class="sbtn" onclick="recalc()">🔄 Recalculer</button>
+      <button class="sbtn stopbtn" onclick="stopNav()">⏹ Arrêter</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  var isNight = new Date().getHours()<7 || new Date().getHours()>=20;
+  if(isNight) document.body.classList.add('night');
+})();
+
+var map = L.map('map', {zoomControl:false}).setView([48.5734, 7.7521], 13);
+setTimeout(function(){map.invalidateSize();},100);
+window.addEventListener('resize',function(){map.invalidateSize();});
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  attribution: '© OpenStreetMap',
+  maxZoom: 19
+}).addTo(map);
+
+var routeLayer = null;
+var truckMarker = null;
+var watchId = null;
+var muted = false;
+var steps = [];
+var stepIdx = 0;
+var currentDest = null;
+var lastPos = null;
+
+function getVehicleProfile(){
+  try{var v=localStorage.getItem('tp_vehicule');return v?JSON.parse(v):null;}catch(e){return null;}
+}
+function getKey(){
+  try{return localStorage.getItem('tp_ors_key')||'';}catch(e){return '';}
+}
+function showErr(msg){
+  var e=document.getElementById('errMsg');
+  e.style.display='block';e.textContent=msg;
+}
+function clearErr(){
+  document.getElementById('errMsg').style.display='none';
+}
+function toggleMute(){
+  muted=!muted;
+  document.getElementById('muteBtn').textContent = muted?'🔇':'🔊';
+  if(muted) window.speechSynthesis.cancel();
+}
+var frVoice = null;
+function loadFrVoice(){
+  if(!('speechSynthesis' in window))return;
+  var vs=window.speechSynthesis.getVoices();
+  var fr=vs.filter(function(v){return v.lang && v.lang.toLowerCase().indexOf('fr')===0;});
+  if(fr.length) frVoice = fr[0];
+}
+if('speechSynthesis' in window){
+  loadFrVoice();
+  window.speechSynthesis.onvoiceschanged = loadFrVoice;
+}
+function speak(txt){
+  if(muted || !('speechSynthesis' in window)) return;
+  try{
+    window.speechSynthesis.cancel();
+    var u=new SpeechSynthesisUtterance(txt);
+    u.lang='fr-FR';u.rate=1;u.volume=1;
+    if(frVoice) u.voice=frVoice;
+    window.speechSynthesis.speak(u);
+  }catch(e){}
+}
+function unlockSpeech(){
+  if(!('speechSynthesis' in window))return;
+  try{
+    var u=new SpeechSynthesisUtterance('');
+    u.volume=0;
+    window.speechSynthesis.speak(u);
+  }catch(e){}
+}
+
+var currentHeading = 0;
+var mapRotationAccum = 0;
+var lastHeadingRaw = null;
+var headingRefPos = null;
+
+// évite les rotations "longues" (350°→10° ne doit pas tourner de 340°)
+function pushHeading(newHeadingRaw){
+  if(lastHeadingRaw===null){
+    lastHeadingRaw=newHeadingRaw;
+    mapRotationAccum=newHeadingRaw;
+  }else{
+    var delta=((newHeadingRaw-lastHeadingRaw+540)%360)-180;
+    mapRotationAccum+=delta;
+    lastHeadingRaw=newHeadingRaw;
+  }
+  currentHeading=mapRotationAccum;
+}
+var tiltOn = true;
+
+function toggleTilt(){
+  tiltOn=!tiltOn;
+  var m=document.getElementById('map');
+  var btn=document.getElementById('tiltBtn');
+  if(tiltOn){m.classList.add('tilt');btn.textContent='🧊 3D';applyMapRotation();}
+  else{m.classList.remove('tilt');btn.textContent='⬜ 2D';m.style.transform='';}
+}
+function applyMapRotation(){
+  var m=document.getElementById('map');
+  if(!tiltOn)return;
+  // rotate the flat map to "heading up", then tilt it for the 3D camera feel
+  m.style.transform='rotateX(42deg) scale(1.4) rotate('+(-currentHeading)+'deg)';
+}
+
+function arrowIconHtml(deg){
+  return '<div style="transform:rotate('+deg+'deg);width:34px;height:34px;display:flex;align-items:center;justify-content:center">'+
+    '<svg width="30" height="30" viewBox="0 0 24 24"><path d="M12 2 L20 20 L12 15.5 L4 20 Z" fill="#EF9B0F" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg></div>';
+}
+function initTruckMarker(latlng,deg){
+  // in tilt/heading-up mode the map itself rotates, so the arrow always points straight up
+  var d = tiltOn ? 0 : ((deg===undefined) ? currentHeading : deg);
+  var icon=L.divIcon({className:'truck-icon',html:arrowIconHtml(d),iconSize:[34,34],iconAnchor:[17,17]});
+  if(truckMarker){truckMarker.setLatLng(latlng);truckMarker.setIcon(icon);}
+  else{truckMarker=L.marker(latlng,{icon:icon}).addTo(map);}
+}
+function bearing(a,b){
+  var toRad=Math.PI/180,toDeg=180/Math.PI;
+  var lat1=a[0]*toRad,lat2=b[0]*toRad,dLng=(b[1]-a[1])*toRad;
+  var y=Math.sin(dLng)*Math.cos(lat2);
+  var x=Math.cos(lat1)*Math.sin(lat2)-Math.sin(lat1)*Math.cos(lat2)*Math.cos(dLng);
+  return (Math.atan2(y,x)*toDeg+360)%360;
+}
+function showDepartToast(){
+  var t=document.getElementById('departToast');
+  t.classList.add('show');
+  setTimeout(function(){t.classList.remove('show');},2500);
+}
+
+function haversine(a,b){
+  var R=6371000,toRad=Math.PI/180;
+  var dLat=(b[0]-a[0])*toRad, dLng=(b[1]-a[1])*toRad;
+  var s=Math.sin(dLat/2)*Math.sin(dLat/2)+Math.cos(a[0]*toRad)*Math.cos(b[0]*toRad)*Math.sin(dLng/2)*Math.sin(dLng/2);
+  return R*2*Math.atan2(Math.sqrt(s),Math.sqrt(1-s));
+}
+
+function startNav(){
+  clearErr();
+  var dest=document.getElementById('dest').value.trim();
+  var key=getKey();
+  if(!dest){showErr('⚠️ Indique une destination');return;}
+  if(!key){showErr('⚠️ Configure ta clé API dans TruckPark (onglet Finder) avant de lancer le GPS');return;}
+  if(!navigator.geolocation){showErr('⚠️ GPS non disponible sur cet appareil');return;}
+
+  unlockSpeech();
+  speak('C\'est parti !');
+
+  var btn=document.getElementById('goBtn');
+  btn.disabled=true;btn.textContent='⏳';
+
+  navigator.geolocation.getCurrentPosition(function(pos){
+    lastPos=[pos.coords.latitude,pos.coords.longitude];
+    map.setView(lastPos,15);
+    initTruckMarker(lastPos);
+    currentDest=dest;
+    fetchRoute(lastPos,dest,key);
+  },function(){
+    showErr('⚠️ Impossible de récupérer ta position GPS');
+    btn.disabled=false;btn.textContent='🧭 GO';
+  },{enableHighAccuracy:true,timeout:10000});
+}
+
+function fetchRoute(startLatLng,destText,key){
+  fetch('https://api.openrouteservice.org/geocode/search?api_key='+encodeURIComponent(key)+'&text='+encodeURIComponent(destText)+'&size=1')
+    .then(function(r){
+      if(!r.ok)throw new Error('Erreur géocodage (code '+r.status+')');
+      return r.json();
+    })
+    .then(function(g){
+      if(!g.features||!g.features.length)throw new Error('Destination introuvable, précise ville + pays');
+      var destCoord=g.features[0].geometry.coordinates;
+      var veh=getVehicleProfile()||{};
+      var restrictions={};
+      if(veh['v-haut'])restrictions.height=parseFloat(veh['v-haut']);
+      if(veh['v-larg'])restrictions.width=parseFloat(veh['v-larg']);
+      if(veh['v-long'])restrictions.length=parseFloat(veh['v-long']);
+      if(veh['v-chess'])restrictions.axleload=parseFloat(veh['v-chess']);
+      if(veh['v-ptac'])restrictions.weight=parseFloat(veh['v-ptac']);
+      if(veh['v-haz'])restrictions.hazmat=true;
+      var body={
+        coordinates:[[startLatLng[1],startLatLng[0]],destCoord],
+        options:{vehicle_type:'hgv',profile_params:{restrictions:restrictions}}
+      };
+      return fetch('https://api.openrouteservice.org/v2/directions/driving-hgv/geojson',{
+        method:'POST',
+        headers:{'Authorization':key,'Content-Type':'application/json'},
+        body:JSON.stringify(body)
+      });
+    })
+    .then(function(r){
+      if(!r.ok)return r.text().then(function(t){
+        var d='';try{var j=JSON.parse(t);d=(j.error&&(j.error.message||j.error))||t;}catch(e){d=t;}
+        throw new Error('Code '+r.status+' — '+String(d).slice(0,120));
+      });
+      return r.json();
+    })
+    .then(function(data){
+      drawRoute(data);
+    })
+    .catch(function(e){
+      showErr('❌ '+e.message);
+      var btn=document.getElementById('goBtn');
+      btn.disabled=false;btn.textContent='🧭 GO';
+    });
+}
+
+function drawRoute(data){
+  var feat=data.features[0];
+  var seg=feat.properties.segments[0];
+  steps=seg.steps||[];
+  stepIdx=0;
+
+  if(routeLayer) map.removeLayer(routeLayer);
+  routeLayer=L.geoJSON(feat,{style:{color:'#EF9B0F',weight:5,opacity:0.9}}).addTo(map);
+  map.fitBounds(routeLayer.getBounds(),{padding:[40,80]});
+
+  var coords=feat.geometry.coordinates;
+  if(coords.length>1 && lastPos){
+    var next=[coords[1][1],coords[1][0]];
+    pushHeading(bearing(lastPos,next));
+    headingRefPos=lastPos;
+    initTruckMarker(lastPos,currentHeading);
+  }
+
+  document.getElementById('map').classList.add('tilt');
+  applyMapRotation();
+  map.setZoom(17);
+
+  document.getElementById('searchPanel').style.display='none';
+  document.getElementById('navPanel').classList.add('on');
+  document.getElementById('tripInfo').style.display='block';
+  updateTripInfo(seg.distance,seg.duration);
+
+  var btn=document.getElementById('goBtn');
+  btn.disabled=false;btn.textContent='🧭 GO';
+
+  showDepartToast();
+
+  if(steps.length){
+    updateInstrDisplay();
+    speak('Départ. '+steps[0].instruction);
+  }
+
+  startWatch(coords);
+}
+
+function updateTripInfo(distM,durS){
+  document.getElementById('tiDist').textContent=(distM/1000).toFixed(1);
+  var m=Math.round(durS/60),h=Math.floor(m/60);
+  document.getElementById('tiDur').textContent=(h>0?h+'h':'')+(m%60)+'min';
+}
+
+function updateInstrDisplay(){
+  if(stepIdx>=steps.length){
+    document.getElementById('instrTxt').textContent='🏁 Destination atteinte';
+    document.getElementById('instrSub').textContent='';
+    return;
+  }
+  var s=steps[stepIdx];
+  document.getElementById('instrTxt').textContent=s.instruction;
+  document.getElementById('instrSub').textContent=Math.round(s.distance)+' m';
+}
+
+function startWatch(routeCoords){
+  if(watchId) navigator.geolocation.clearWatch(watchId);
+  watchId=navigator.geolocation.watchPosition(function(pos){
+    var here=[pos.coords.latitude,pos.coords.longitude];
+    var speedOk = (typeof pos.coords.speed==='number' && pos.coords.speed>1.4); // > ~5 km/h
+    var heading = (typeof pos.coords.heading==='number' && !isNaN(pos.coords.heading) && speedOk) ? pos.coords.heading : null;
+
+    if(heading===null && headingRefPos){
+      var moved=haversine(headingRefPos,here);
+      // on ne recalcule le cap que si on a bougé d'au moins 8m (évite le bruit GPS à l'arrêt)
+      if(moved>=8){
+        heading=bearing(headingRefPos,here);
+        headingRefPos=here;
+      }
+    }else if(heading!==null){
+      headingRefPos=here;
+    }
+
+    if(heading!==null) pushHeading(heading);
+    lastPos=here;
+    initTruckMarker(here,currentHeading);
+    applyMapRotation();
+    map.panTo(here);
+
+    if(stepIdx<steps.length){
+      var s=steps[stepIdx];
+      var wpIdx=s.way_points[1];
+      var wpCoord=routeCoords[wpIdx];
+      var target=[wpCoord[1],wpCoord[0]];
+      var d=haversine(here,target);
+      document.getElementById('instrSub').textContent=Math.round(d)+' m';
+      if(d<40){
+        stepIdx++;
+        if(stepIdx<steps.length){
+          speak(steps[stepIdx].instruction);
+        }else{
+          speak('Vous êtes arrivé à destination');
+        }
+        updateInstrDisplay();
+      }
+    }
+  },function(){},{enableHighAccuracy:true,maximumAge:2000,timeout:15000});
+}
+
+function recalc(){
+  if(!currentDest || !lastPos){return;}
+  clearErr();
+  document.getElementById('instrTxt').textContent='⏳ Recalcul…';
+  fetchRoute(lastPos,currentDest,getKey());
+}
+
+function stopNav(){
+  if(watchId){navigator.geolocation.clearWatch(watchId);watchId=null;}
+  window.speechSynthesis.cancel();
+  if(routeLayer){map.removeLayer(routeLayer);routeLayer=null;}
+  document.getElementById('navPanel').classList.remove('on');
+  document.getElementById('searchPanel').style.display='block';
+  document.getElementById('tripInfo').style.display='none';
+  document.getElementById('map').classList.remove('tilt');
+  document.getElementById('map').style.transform='';
+  steps=[];stepIdx=0;currentDest=null;
+}
+</script>
+</body>
+</html>
